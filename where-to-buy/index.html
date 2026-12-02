@@ -222,13 +222,55 @@
   // cent, so the card's own numbers add up: an exact price with a half cent would otherwise make the saving a cent off
   // the shown difference. None when the usual store
   // is the lowest, isn't on the list, wasn't checked, or the shown prices are equal.
-  function cents(n) { return Math.round(Number(n) * 100); }
-  function saving(p) {
+  // The cent as the card shows it (money() rounds with toFixed), so a tie or a Save never disagrees with the prices beside it (a half-cent price rounds down in toFixed).
+  function cents(n) { return Math.round(Number(Number(n).toFixed(2)) * 100); }
+  function saving(p, l) {
     var u = p.usual || {};
-    if (!p.lowest || p.lowest.store === p.usual_store || u.state !== 'checked' || !(Number(u.unit_price) > 0)) return null;
-    var d = cents(u.unit_price) - cents(p.lowest.unit_price);
+    if (!l || l.store === p.usual_store || u.state !== 'checked' || !(Number(u.unit_price) > 0)) return null;
+    var d = cents(u.unit_price) - cents(l.unit_price);
     if (!(d >= 1)) return null;
     return { each: d / 100, pct: Math.round(100 * d / cents(u.unit_price)) };
+  }
+  // A tie (PRD-007, 2026-12-02): another store whose price each is the same as the lowest to the cent, as shown. The product shows under
+  // every tied store, and each card says so. One row per store; the lowest store's own row is p.lowest.
+  function tiedRows(p) {
+    if (!p.lowest) return [];
+    var c = cents(p.lowest.unit_price), seen = {};
+    seen[p.lowest.store] = 1;
+    return (p.rows || []).filter(function (r) {
+      if (r.state !== 'checked' || !(Number(r.unit_price) > 0) || seen[r.store] || cents(r.unit_price) !== c) return false;
+      seen[r.store] = 1;
+      return true;
+    });
+  }
+  function shownStores(p) { return p.lowest ? [p.lowest.store].concat(tiedRows(p).map(function (r) { return r.store; })) : []; }
+  function rowFor(p, store) { return p.lowest.store === store ? p.lowest : tiedRows(p).filter(function (r) { return r.store === store; })[0]; }
+  // The cheapest checked store outside the tie, unless it is the usual store or costs what the usual store costs (the usual-store line says that).
+  function nextClosest(p) {
+    if (!p.lowest) return null;
+    var c = cents(p.lowest.unit_price), skip = {};
+    shownStores(p).forEach(function (st) { skip[st] = 1; });
+    var rest = (p.rows || []).filter(function (r) { return r.state === 'checked' && Number(r.unit_price) > 0 && !skip[r.store] && cents(r.unit_price) > c; })
+      .sort(function (a, b) { return (a.unit_price - b.unit_price) || a.store.localeCompare(b.store); });
+    var n = rest[0], u = p.usual || {};
+    if (!n || n.store === p.usual_store || (u.state === 'checked' && cents(u.unit_price) === cents(n.unit_price))) return null;
+    return n;
+  }
+  // Does this row's store need shipping? The lowest row's answer is the product's own (p.same); a tied row is judged the way Shape Results does.
+  function sameFor(p, l) {
+    if (l === p.lowest) return p.same;
+    var a = l.availability;
+    return Boolean(a && (a.in_store === true || a.pickup === true || a.delivery === true));
+  }
+  function cut(t) { t = String(t); return t.length > 60 ? t.slice(0, 57) + '…' : t; }
+  // A tied or next-closest store on one small grey line: the store name is the link, then price each, pack and deal (words cut at 60 characters;
+  // the whole wording is in All stores, history), and a ships tag only when it ships only.
+  function otherBit(r) {
+    var name = esc(r.store);
+    return (openLink(r, name) || name) + ' ' + money(r.unit_price) + ' each · ' + esc(pack(r)) + ' at ' + money(r.pack_price) + (usedCoupon(r) ? ' with coupon' : '') +
+      (r.deal_text ? ' · ' + esc(cut(r.deal_text)) + (r.deal_ends ? ', ends ' + esc(central(r.deal_ends, false)) : '') : '') +
+      (r.price_source && r.price_source.date ? ' · price on file' : '') +
+      (ways(r.availability) === 'ships only' ? ' <span class="tag ship">ships</span>' : '');
   }
   function usualLine(p) {
     var u = p.usual || {};
@@ -237,7 +279,7 @@
     if (u.state === 'by_hand') return 'Usual store: ' + esc(p.usual_store) + ', checked by hand this run';
     if (u.state === 'not_in_run') return 'Usual store: ' + esc(p.usual_store) + ', not in the last run';
     if (u.state === 'unchecked') return 'Usual store: ' + esc(p.usual_store) + ', unchecked this run (' + esc(u.reason) + ')';
-    if (p.lowest && p.lowest.store === p.usual_store) return '';                                  // the price line says so
+    if (shownStores(p).indexOf(p.usual_store) >= 0) return '';                                    // the price line or a Tied line says so
     if (p.lowest_no_ship && p.lowest_no_ship.store === p.usual_store && !p.same) return '';        // the without-shipping line says so
     return 'Usual store: ' + esc(p.usual_store) + ', ' + money(u.unit_price) + ' each';
   }
@@ -430,10 +472,10 @@
 
   // One product under its lowest store: the price, what it saves, the pack and deal, and the way to get it without shipping
   // when the lowest needs it (E-66, E-67).
-  function card(p) {
-    var l = p.lowest, s = saving(p), w = ways(l.availability);
+  function card(p, store) {
+    var l = rowFor(p, store), s = saving(p, l), w = ways(l.availability), same = sameFor(p, l), tied = tiedRows(p).length > 0;
     var h = '<section class="card" data-upc="' + esc(p.upc) + '"><div class="pname">' + esc(p.name) + '</div>' +
-      '<div class="best"><span class="price">' + money(l.unit_price) + ' each</span>' + (w === 'ships only' ? ' <span class="tag ship">ships</span>' : '') +
+      '<div class="best"><span class="price">' + money(l.unit_price) + ' each</span>' + (tied ? ' <span class="tag">tied</span>' : '') + (w === 'ships only' ? ' <span class="tag ship">ships</span>' : '') +
       ' ' + openLink(l, 'Open at ' + l.store + ' &rarr;') +
       (l.store === p.usual_store ? ' <span class="sub">· your usual store</span>' : '') +
       (s ? ' <span class="save">Save ' + money(s.each) + ' (' + s.pct + '%)</span>' : '') + '</div>';
@@ -441,14 +483,19 @@
     if (sourceBit(l)) bits.push(sourceBit(l));
     if (l.deal_text) bits.push(dealBits(l));
     if (w) bits.push(esc(w) + (stockBit(l) ? ', ' + stockBit(l) : ''));
-    if (!p.same) bits.push('before shipping fees and order minimums');
+    if (!same) bits.push('before shipping fees and order minimums');
     h += '<div class="sub">' + bits.join(' · ') + '</div>';
     var flag = couponFlag(l);
     if (flag) h += '<div class="alt">' + flag + '</div>';
-    if (!p.same) {
+    if (!same) {
       var n = p.lowest_no_ship;
       h += '<div class="alt">' + (n ? 'Without shipping: <b>' + esc(n.store) + '</b> ' + money(n.unit_price) + ' each' + (n.store === p.usual_store ? ', your usual store' : '') + ' ' + openLink(n, 'Open &rarr;') : 'None available without shipping.') + '</div>';
     }
+    shownStores(p).filter(function (st) { return st !== store; }).sort(byName).forEach(function (st) {
+      h += '<div class="sub">Tied at ' + otherBit(rowFor(p, st)) + '</div>';
+    });
+    var nx = nextClosest(p);
+    if (nx) h += '<div class="sub">Next closest: ' + otherBit(nx) + '</div>';
     var u = usualLine(p);
     if (u) h += '<div class="sub">' + u + '</div>';
     return h + lastBought(p) + detailsHtml(p) + '</section>';
@@ -465,7 +512,7 @@
     return byCategory(list).map(function (g) {
       var key = storeKey + '|' + g.cat;
       return '<details class="catgrp" data-key="' + esc(key) + '"' + (state.closed[key] ? '' : ' open') + '><summary>' + esc(g.cat) + ' <span class="scount">(' + g.items.length + ')</span></summary>' +
-        g.items.map(card).join('') + '</details>';
+        g.items.map(function (p) { return card(p, storeKey); }).join('') + '</details>';
     }).join('');
   }
 
@@ -481,7 +528,7 @@
       ((run.stores_not_checked || []).length ? ' · Not checked: ' + esc(run.stores_not_checked.join(', ')) : '') +
       ((run.stores_by_hand || []).length ? ' · Checked by hand: ' + esc(run.stores_by_hand.join(', ')) : '') + '</div>' +
       (run.lines_rechecked > 0 && run.rechecked_at ? '<div class="stores">' + run.lines_rechecked + (run.lines_rechecked === 1 ? ' line' : ' lines') + ' rechecked ' + esc(central(run.rechecked_at, true)) + '</div>' : '') +
-      '<div class="legend">Each product is under the store with its lowest price. &ldquo;Save&rdquo; is per bottle, can or bar, against your usual store.</div></div>';
+      '<div class="legend">Each product is under the store with its lowest price (under each store when tied). &ldquo;Save&rdquo; is per bottle, can or bar, against your usual store.</div></div>';
     h += boughtWeek();
     var un = items.filter(function (i) { return i.kind === 'unchecked'; });
     if (un.length) {
@@ -524,14 +571,14 @@
 
     // Stores by name: every store checked this run, plus any store a lowest price came from (E-49).
     var stores = (run.stores_checked || []).slice();
-    priced.forEach(function (p) { if (stores.indexOf(p.lowest.store) < 0) stores.push(p.lowest.store); });
+    priced.forEach(function (p) { shownStores(p).forEach(function (st) { if (stores.indexOf(st) < 0) stores.push(st); }); });
     stores.sort(byName).forEach(function (store) {
-      var mine = shownPriced.filter(function (p) { return p.lowest.store === store; });
+      var mine = shownPriced.filter(function (p) { return shownStores(p).indexOf(store) >= 0; });
       if (!mine.length) {
-        if (!f && !priced.some(function (p) { return p.lowest.store === store; })) h += '<div class="storenone"><b>' + esc(store) + '</b>: not the lowest for anything this run.</div>';
+        if (!f && !priced.some(function (p) { return shownStores(p).indexOf(store) >= 0; })) h += '<div class="storenone"><b>' + esc(store) + '</b>: not the lowest for anything this run.</div>';
         return;
       }
-      var allShip = mine.every(function (p) { return !p.same; });
+      var allShip = mine.every(function (p) { return !sameFor(p, rowFor(p, store)); });
       h += group(store, esc(store), mine.length, categories(store, mine), allShip ? '<div class="sub">Prices here are before shipping fees and order minimums.</div>' : '');
     });
     if (shownNo.length) {
