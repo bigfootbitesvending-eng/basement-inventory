@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-  <title>Location Dates v1.3.0</title>
+  <title>Location Dates v1.4.0</title>
   <!-- BUG-059: the pinned file's hash, so a changed file from the CDN is refused -->
   <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js" integrity="sha384-c9d8RFSL+u3exBOJ4Yp3HUJXS4znl9f+z66d1y54ig+ea249SpqR+w1wyvXz/lk+" crossorigin="anonymous"></script>
   <!-- The date form, photo dates and dates on file, shared with Basement Inventory (PRD-006 item 4) -->
@@ -145,12 +145,21 @@
     .photo-full { position: fixed; inset: 0; z-index: 1001; background: #000; overflow: auto; touch-action: pinch-zoom; display: flex; flex-direction: column; }
     .photo-full img { width: 100%; height: auto; }
     .photo-full .btn { position: sticky; bottom: 0; min-height: 44px; }
+    /* The walk (PRD-006 Behavior 13): Take photos, the item's name over the camera, and the confirm rows */
+    #walkBtn { margin: 8px 0; }
+    .cam-walk { position: absolute; left: 16px; right: 16px; top: 12px; color: #fff; font-weight: 600; font-size: 1.05rem; text-align: center; text-shadow: 0 1px 2px #000; }
+    .cam-after { position: absolute; left: 0; right: 0; bottom: 0; display: flex; flex-wrap: wrap; gap: 8px; padding: 16px; }
+    .cam-after .btn { flex: 1 1 40%; min-height: 44px; margin: 0; }
+    #walkRows { margin-top: 8px; }
+    .walk-row { padding: 10px 0; }
+    .walk-name { font-weight: 600; margin-bottom: 4px; overflow-wrap: anywhere; }
+    .walk-confirm { width: 100%; min-height: 44px; margin-top: 8px; }
   </style>
 </head>
 <body>
   <div class="container">
     <a class="breadcrumb" href="/">← Operator Tools</a>
-    <h1>📍 Location Dates v1.3.0</h1>
+    <h1>📍 Location Dates v1.4.0</h1>
 
     <div id="message" class="message hidden"></div>
     <div id="banner" class="message hidden" role="status"></div>
@@ -169,7 +178,9 @@
       <div class="bought-title" id="boughtTitle"></div>
       <p class="place-note" id="boughtSub"></p>
       <div id="boughtTally" class="tally hidden" role="status"></div>
+      <div id="walkSlot"></div>
       <div id="boughtItems"></div>
+      <div id="walkRows"></div>
     </div>
 
     <!-- Scan a product to date it, or to mark a date found. Folded when there is a list: then it is for anything not on it. -->
@@ -413,8 +424,16 @@
       return item && trackable(item) ? { list_date: bought.list_date } : null;
     }
     // list undefined: not known yet (or the read before it sent one); null: none from today or yesterday.
+    // The walk (dates.js): the items that take a date and have no answer yet, in the list's order. The button shows only with the switch on.
+    function walkables() { return bought ? bought.items.filter(function(i) { return trackable(i) && !i.answer; }) : []; }
+    // The button exists only while there is something to photograph and the switch is on, so with the switch off the page is as it was.
+    function showWalkButton() {
+      document.getElementById('walkSlot').innerHTML = walkOn() && walkables().length ? '<button type="button" id="walkBtn" class="btn btn-in" onclick="startWalkFromList()">📷 Take photos</button>' : '';
+    }
+    function startWalkFromList() { startWalk(walkables(), bought.list_date); }
     function showBought(list) {
       var card = document.getElementById('boughtCard'), has = !!(list && list.items && list.items.length);
+      walkClear();   // photos belong to the list they were taken for
       bought = has ? list : null;
       formItem = null;
       document.getElementById('boughtItems').innerHTML = '';
@@ -422,6 +441,7 @@
       document.getElementById('boughtTally').textContent = '';
       document.querySelector('#scanCard summary').textContent = has ? 'Something else? Scan it' : 'Scan a product';
       document.getElementById('boughtTitle').textContent = has ? 'Bought for ' + datePlaceName : '';
+      showWalkButton();   // hidden until there is a list to walk
       if (list === undefined || !datePlace) { card.classList.add('hidden'); if (!isScanning) document.getElementById('scanCard').open = true; return; }
       card.classList.toggle('hidden', false);
       if (!isScanning) document.getElementById('scanCard').open = !has;
@@ -446,6 +466,7 @@
       parts.push(left ? left + ' left' : 'all answered');
       tally.textContent = parts.join(' · ');
       tally.classList.toggle('hidden', !(done + no));
+      showWalkButton();
     }
     function itemDates(item) {
       var all = (placeList || []).filter(function(d) { return d.upc === item.upc; }).map(function(d) { return d.expiry_date; });

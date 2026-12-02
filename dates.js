@@ -452,7 +452,7 @@
         '<div class="cam-box" aria-hidden="true"></div>' +
         '<div class="cam-hint">Fit the date in the box. Sideways? Turn the photo after. Clear bottle? Put something white behind it.</div>' +
         '<div class="cam-ctrl"><button type="button" class="btn btn-secondary" id="camCancel">Cancel</button>' +
-          '<button type="button" class="cam-shutter" id="camShutter" aria-label="Take photo"></button><span></span></div>';
+          '<button type="button" class="cam-shutter" id="camShutter" aria-label="Take photo"></button><span id="camExtra"></span></div>';
       document.body.appendChild(el);
       document.getElementById('camCancel').onclick = closeCamera;
       document.getElementById('camShutter').onclick = takePhoto;
@@ -481,11 +481,12 @@
       if (v) v.srcObject = null;
       var el = document.getElementById('camera');
       if (el) el.classList.add('hidden');
+      if (walk) walkEnd();
     }
     // A refused camera opens typed entry with one line on allowing it; the photo button never does nothing (PRD Behavior 14).
     function cameraRefused(row, why) {
       showBanner('The camera is off for this page. Type the date below, or allow the camera in the browser\'s site settings. (' + why + ')', 'error');
-      var m = row && row.querySelector('.date-month');
+      var m = row && row.querySelector && row.querySelector('.date-month');
       if (m) m.focus();
     }
 
@@ -513,10 +514,13 @@
       crop.width = Math.round(b.w * k); crop.height = Math.round(b.h * k);
       crop.getContext('2d').drawImage(full, b.x, b.y, b.w, b.h, 0, 0, crop.width, crop.height);
       var row = camRow;
+      // The walk keeps the camera open: the photo becomes a row on the confirm list and its read starts (Behavior 13).
+      if (row && row.walk) { walkShot(crop, full.toDataURL('image/jpeg', 0.85)); return; }
       closeCamera();
       if (!row || !row.isConnected) return;
       // The whole frame stays in this page only, for the zoom view; it is never sent or stored (PRD rule).
-      row.__photo = { source: crop, turned: 0, full: full.toDataURL('image/jpeg', 0.85), review_id: null, response: null, filled: null, attempt: 0 };
+      // upc and place are the photo's own, taken now, so a read never asks what the page has open later (the walk reads many items).
+      row.__photo = { upc: currentProduct.upc, place: datePlace, source: crop, turned: 0, full: full.toDataURL('image/jpeg', 0.85), review_id: null, response: null, filled: null, attempt: 0 };
       readRowPhoto(row, null);
     }
 
@@ -580,7 +584,7 @@
       photoStatus(row, '<span class="spin" aria-hidden="true"></span>Reading the date…');
       var left = READ_LIMIT_MS - (Date.now() - started);
       var timer = new Promise(function(res) { setTimeout(function() { res({ timedOut: true }); }, Math.max(0, left)); });
-      var call = apiPostJson(PHOTO_READ, { upc: currentProduct.upc, place: datePlace, crop: url.split(',')[1], crop_type: 'image/jpeg', turned: p.turned });
+      var call = apiPostJson(PHOTO_READ, { upc: p.upc, place: p.place, crop: url.split(',')[1], crop_type: 'image/jpeg', turned: p.turned });
       Promise.race([call, timer]).then(function(res) {
         if (row.__photo !== p || p.attempt !== token) return;   // a newer photo or read took over
         if (res.timedOut) { readFailed(row, 'Took too long to read. Type the date instead.', false); return; }
@@ -604,14 +608,14 @@
         readFailed(row, 'Couldn\'t read the date. Nothing saved. <i>(' + escapeHtml(err.message) + ')</i>', true);
       });
     }
-    function retakeButton(row) { return { label: 'Retake', run: function() { openCamera(row); } }; }
+    function retakeButton(row) { return { label: 'Retake', run: function() { if (row.__walk) walkRetakeRow(row); else openCamera(row); } }; }
     // A failed read is not "no date": it offers Try again with the same crop, or typed entry (PRD Behavior 14).
     function readFailed(row, html, canRetry) {
       var p = row.__photo;
       if (p) { p.response = null; p.review_id = null; }
       photoStatus(row, html, 'err');
       photoActs(row, (canRetry ? [{ label: 'Try again', primary: true, run: function() { readRowPhoto(row, null); } }] : []).concat([retakeButton(row)]));
-      var m = row.querySelector('.date-month'); if (m) m.focus();
+      var m = row.querySelector('.date-month'); if (m && !row.__walk) m.focus();   // a walk row sits under the camera: no keyboard
     }
     function setField(row, cls, value) {
       var el = row.querySelector(cls);
@@ -677,7 +681,7 @@
         p.filled = null;
         photoStatus(row, b.result === 'no_date' ? 'No date found in the photo. Turn it and try again, or type it below.' : 'Couldn\'t use this read. Type the date below.', 'warn');
         photoActs(row, (b.result === 'no_date' ? [{ label: '↻ Turn it and try again', primary: true, run: function() { p.turned += 90; readRowPhoto(row, null, 'manual'); } }] : []).concat([retakeButton(row)]));
-        row.querySelector('.date-month').focus();
+        if (!row.__walk) row.querySelector('.date-month').focus();
       }
       updateReadback(row);
     }
@@ -728,3 +732,172 @@
         showProductMessage('Saved, but the date list couldn\'t refresh. Scan it again to see it.', 'warning');
       });
     }
+
+    // ============================================
+    // THE WALK (PRD-006 Behavior 13, step 3, slice 1): "Take photos" down the shopping list. Location Dates only. Off unless
+    // ?walk=on (kept in this browser; ?walk=off clears it). Every photo is a row on the confirm list, read on its own in the
+    // background; nothing saves until Confirm. The page supplies walkClear() calls and the "Take photos" button (location-dates.html).
+    // ============================================
+    var WALK_KEY = 'bb.walk';
+    (function() {
+      try {
+        var v = new URLSearchParams(window.location.search).get('walk');
+        if (v === 'on') localStorage.setItem(WALK_KEY, 'on');
+        if (v === 'off') localStorage.removeItem(WALK_KEY);
+      } catch (e) { /* storage blocked: the walk stays off */ }
+    })();
+    function walkOn() {
+      try { return localStorage.getItem(WALK_KEY) === 'on'; } catch (e) { return false; }
+    }
+    var walk = null;   // { items, at, listDate, place, placeName, lastRow }
+    var WALK_ROW = { walk: true, isConnected: true };   // what openCamera is given: no date row, the walk takes the photo
+
+    // items: the list items to walk, in the list's order. Their photos are tied to each item's UPC and this location.
+    function startWalk(items, listDate) {
+      if (!items || !items.length || !walkOn()) return;
+      walk = { items: items, at: 0, listDate: listDate, place: datePlace, placeName: datePlaceName, lastRow: null };
+      walkShow();
+    }
+    // The walk's parts of the camera: the item's name over the picture, and the three buttons that follow a photo.
+    function walkParts() {
+      var el = cameraEl();
+      if (!el.querySelector('.cam-walk')) {
+        var head = document.createElement('div');
+        head.className = 'cam-walk';
+        var after = document.createElement('div');
+        after.className = 'cam-after hidden';
+        after.innerHTML = '<button type="button" class="btn btn-in" id="walkNext">Next item</button>' +
+          '<button type="button" class="btn btn-secondary" id="walkAnother">Another date for this product</button>' +
+          '<button type="button" class="btn btn-secondary" id="walkRetake">Retake</button>';
+        el.appendChild(head);
+        el.appendChild(after);
+        document.getElementById('walkNext').onclick = walkNext;
+        document.getElementById('walkAnother').onclick = function() { walkReady(); };
+        document.getElementById('walkRetake').onclick = walkRetakeLast;
+      }
+      return el;
+    }
+    function walkReady() {
+      var el = document.getElementById('camera');
+      el.querySelector('.cam-after').classList.add('hidden');
+      el.querySelector('.cam-ctrl').classList.remove('hidden');
+    }
+    function walkShow() {
+      var it = walk.items[walk.at], el = walkParts();
+      el.querySelector('.cam-walk').textContent = it.product_name + ' · ' + (walk.at + 1) + ' of ' + walk.items.length;
+      document.getElementById('camCancel').textContent = 'Done';
+      var extra = document.getElementById('camExtra');
+      extra.innerHTML = '<button type="button" class="btn btn-secondary" id="walkSkip">Next item</button>';
+      document.getElementById('walkSkip').onclick = walkNext;
+      walkReady();
+      if (el.classList.contains('hidden')) openCamera(WALK_ROW);
+    }
+    function walkNext() {
+      if (!walk) return;
+      walk.at++;
+      if (walk.at >= walk.items.length) { closeCamera(); return; }   // the walk is done: the confirm list is what is left
+      walkShow();
+    }
+    // The camera closed (Done, the last item, or a refusal): put it back as the other pages use it.
+    function walkEnd() {
+      walk = null;
+      var el = document.getElementById('camera');
+      if (el) {
+        var after = el.querySelector('.cam-after'), ctrl = el.querySelector('.cam-ctrl'), head = el.querySelector('.cam-walk');
+        if (after) after.classList.add('hidden');
+        if (ctrl) ctrl.classList.remove('hidden');
+        if (head) head.textContent = '';
+      }
+      var cancel = document.getElementById('camCancel'), extra = document.getElementById('camExtra');
+      if (cancel) cancel.textContent = 'Cancel';
+      if (extra) extra.innerHTML = '';
+      var rows = document.getElementById('walkRows');
+      if (rows && rows.children.length) rows.scrollIntoView({ block: 'start' });
+    }
+    // A photo from the camera: its own row on the confirm list, read at once and on its own. The camera stays for the next one.
+    function walkShot(crop, fullUrl) {
+      var it = walk.items[walk.at], rows = document.getElementById('walkRows');
+      var row = document.createElement('div');
+      row.className = 'date-row walk-row';
+      row.__walk = true; row.__item = it; row.__listDate = walk.listDate; row.__placeName = walk.placeName;
+      row.innerHTML = '<div class="walk-name"></div>' + dateFieldsHtml() +
+        '<div class="date-photo hidden"><img class="date-crop" alt="The date as photographed"><div class="date-photo-status"></div><div class="date-photo-acts hidden"></div></div>' +
+        '<button type="button" class="btn btn-in walk-confirm">Confirm</button>';
+      row.querySelector('.walk-name').textContent = it.product_name;
+      row.addEventListener('input', function(e) { if (e.target && e.target.classList) e.target.classList.remove('date-unclear'); updateReadback(row); });
+      row.addEventListener('change', function(e) { if (e.target && e.target.classList) e.target.classList.remove('date-unclear'); updateReadback(row); });
+      row.querySelector('.date-crop').onclick = function() { if (row.__photo && row.__photo.full) showFullPhoto(row.__photo.full); };
+      row.querySelector('.walk-confirm').onclick = function() { walkConfirm(row); };
+      row.__photo = { upc: it.upc, place: walk.place, source: crop, turned: 0, full: fullUrl, review_id: null, response: null, filled: null, attempt: 0 };
+      rows.appendChild(row);
+      updateReadback(row);
+      walk.lastRow = row;
+      var el = document.getElementById('camera');
+      el.querySelector('.cam-ctrl').classList.add('hidden');
+      el.querySelector('.cam-after').classList.remove('hidden');
+      readRowPhoto(row, null);
+    }
+    // Retake from the camera: drop the last photo, whose read is then ignored, and take it again.
+    function walkRetakeLast() {
+      if (!walk || !walk.lastRow) return;
+      walkDrop(walk.lastRow);
+      walk.lastRow = null;
+      walkReady();
+    }
+    function walkDrop(row) {
+      row.__photo = null;   // a read still on its way finds nothing to land on
+      row.remove();
+    }
+    // Retake from the confirm list: that photo goes, and the camera opens again on its item alone.
+    function walkRetakeRow(row) {
+      var it = row.__item, listDate = row.__listDate;
+      walkDrop(row);
+      startWalk([it], listDate);
+    }
+    // Confirm: one add_dates for that row, answering its list item (the same call as Add date on the list).
+    function walkConfirm(row) {
+      var p = row.__photo, it = row.__item, btnEl = row.querySelector('.walk-confirm');
+      if (!p || row.__busy || row.__saved) return;
+      var iso = rowDate(row);
+      if (iso === '' || iso === null) {
+        photoStatus(row, iso === null ? 'Not a full date yet: it needs the month, day and year.' : 'Enter the date on the package, then Confirm.', 'warn');
+        return;
+      }
+      var entry = photoEntry(row, iso), pr = p.response;
+      var payload = { action: 'add_dates', upc: p.upc, place: p.place, offered_from: 'shopping_list', list_date: row.__listDate, dates: [entry] };
+      if (pr && pr.print_format && entry.answer === 'accepted') payload.print_format = pr.print_format;
+      var what = it.product_name + ', ' + showDate(iso);
+      row.__busy = true; btnEl.disabled = true; btnEl.textContent = 'Saving…';
+      apiPostJson(DATE_WRITE, payload).then(function(res) {
+        var b = res.body || {};
+        if (!res.ok || b.ok !== true) throw new Error(b.error || ('status ' + res.status));
+        row.__busy = false; row.__saved = true;
+        row.__photo = null;   // a read still on its way (the date was typed over it) finds nothing to land on
+        row.innerHTML = '<div class="walk-name"></div><div class="it-done"><span class="walk-saved"></span></div>';
+        row.querySelector('.walk-name').textContent = it.product_name;
+        row.querySelector('.walk-saved').textContent = '✓ Saved ' + showDate(iso);
+        if (typeof onDatesSaved === 'function') onDatesSaved({ upc: p.upc, name: it.product_name }, p.place, { list_date: row.__listDate }, b.outcome, [iso]);
+        showBanner('Saved at ' + row.__placeName + ': ' + what + '.', 'success');
+      }).catch(function(err) {
+        row.__busy = false; btnEl.disabled = false; btnEl.textContent = 'Save again';
+        playErrorBuzz();
+        showBanner("Nothing saved. Couldn't save " + what + '. (' + err.message + ')', 'error');
+      });
+    }
+    function walkUnconfirmed() {
+      return Array.prototype.some.call(document.querySelectorAll('#walkRows .walk-row'), function(r) { return !r.__saved && r.__photo; });
+    }
+    // The list or the location changed: the photos belonged to the old one.
+    function walkClear() {
+      if (walk) closeCamera();
+      walk = null;
+      var rows = document.getElementById('walkRows');
+      if (rows) {
+        Array.prototype.forEach.call(rows.querySelectorAll('.walk-row'), function(r) { r.__photo = null; });
+        rows.innerHTML = '';
+      }
+    }
+    // Leaving with photos not yet confirmed asks first, where the browser allows it (Behavior 15). Closing the tab on a phone usually asks nothing.
+    window.addEventListener('beforeunload', function(e) {
+      if (walkUnconfirmed()) { e.preventDefault(); e.returnValue = ''; }
+    });
