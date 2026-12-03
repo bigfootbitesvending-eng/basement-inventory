@@ -98,6 +98,16 @@
   .bacts button:disabled { opacity: 0.55; cursor: default; }
   .bsave { background: var(--ledger-green); color: #fff; border: 1px solid var(--ledger-green); }
   .bcancel { background: #fff; color: var(--ink); border: 1px solid var(--rule); }
+  .onsale { margin-bottom: 1rem; }
+  .onsale h2 { font-size: 1.1rem; margin: 0 0 0.2rem; }
+  .onsale > .sub { margin-bottom: 0.5rem; }
+  .onsale .osline { margin-bottom: 0.4rem; }
+  .onsale .osnote { margin-top: 0.6rem; font-size: 0.88rem; line-height: 1.4; }
+  .onsale .osnote a { color: var(--ledger-green); font-weight: 600; }
+  .onsale .osnone { background: #fff; border: 1px solid var(--rule); border-radius: 6px; padding: 0.6rem 0.8rem; font-size: 0.9rem; }
+  .allhead { margin: 1.4rem 0 0.5rem; }
+  .allhead h2 { font-size: 1.1rem; margin: 0 0 0.2rem; }
+  .osbuy { display: block; font: inherit; font-size: 0.88rem; font-weight: 600; color: var(--ledger-green); background: #fff; border: 1px solid var(--rule); border-radius: 6px; min-height: 44px; padding: 0 0.9rem; margin-top: 0.4rem; cursor: pointer; text-align: left; }
 </style>
 </head>
 <body>
@@ -470,6 +480,95 @@
       (mine.length > 1 ? ' <span class="sub">(' + mine.length + ' buys this week)</span>' : '') + '</div>';
   }
 
+  // ---- On Sale Now (PRD-008 Behaviors 1 to 7, decided on the mock 2026-12-03). The page reads each product's reorder kind from
+  // Read Results (the `reorder` field and the `signal` item); it never works the kind out, and the Stock Up percent comes from there too.
+  var KIND_ORDER = ['out', 'soon', 'worth'];
+  var KIND_TITLE = { out: 'Out Now', soon: 'Within a Week', worth: 'Stock Up' };
+  function signalItem() { return (state.items || []).filter(function (i) { return i.kind === 'signal'; })[0]; }
+  function worthPct() { var s = signalItem(); return s && s.ok && typeof s.worth_pct === 'number' ? s.worth_pct : null; }
+  function lowerHeader() {
+    return '<div class="allhead"><h2>All Products</h2><div class="sub">Each product is under the store with its lowest price (under each store when tied). &ldquo;Save&rdquo; is per bottle, can or bar, against your usual store.</div></div>';
+  }
+  function stockWords(p) {
+    var r = p.reorder || {};
+    if (r.qty === 0) return 'None in the basement';
+    var out = r.qty + ' in the basement';
+    if (r.days_runway == null) return out + ', no sales to judge cover';
+    var d = Math.floor(r.days_runway);
+    return out + ', ' + (d < 1 ? 'under 1 day' : plural(d, 'day', 'days')) + ' of cover';
+  }
+  function weeksWords(p, l) {
+    var w = p.reorder && p.reorder.weekly_90d;
+    if (!(w > 0.0001)) return ', no sales in 90 days';
+    var n = Number(l.units) / w;
+    return ' covers ' + (n < 10 ? n.toFixed(1) : Math.round(n)) + ' weeks of sales';
+  }
+  function dealFor(l) { return deals().filter(function (d) { return d.store === l.store && d.text === l.deal_text; })[0]; }
+  // A product shows when it is on the list with a checked price in the latest run and the signal has a row for it (Behavior 1).
+  // Out Now and Within a Week show whenever a checked store beats the usual one; Stock Up applies the percent rule (Behavior 3).
+  function onSaleData() {
+    var pct = worthPct(), lines = [], noBetter = 0, noPrice = 0, noSignal = 0;
+    (state.items || []).filter(function (i) { return i.kind === 'product'; }).forEach(function (p) {
+      var r = p.reorder;
+      if (!r) { noSignal++; return; }
+      var kind = r.kind;
+      if (!p.lowest) { if (kind) noPrice++; return; }
+      var s = saving(p, p.lowest);
+      if (!s) { if (kind) noBetter++; return; }
+      if (!kind) { if (r.off || s.pct < pct) return; kind = 'worth'; }
+      lines.push({ p: p, l: p.lowest, s: s, kind: kind });
+    });
+    lines.sort(function (a, b) {
+      return KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind) || byName(a.l.store, b.l.store) || b.s.pct - a.s.pct || byName(a.p.name, b.p.name);
+    });
+    return { lines: lines, noBetter: noBetter, noPrice: noPrice, noSignal: noSignal };
+  }
+  function onSaleLine(x) {
+    var p = x.p, l = x.l, s = x.s, d = l.deal_text ? dealFor(l) : null;
+    var h = '<section class="card osl" data-upc="' + esc(p.upc) + '"><div class="pname">' + esc(p.name) + '</div>' +
+      '<div class="best"><b>' + esc(l.store) + '</b> <span class="price">' + money(l.unit_price) + ' each</span>' +
+      (ways(l.availability) === 'ships only' ? ' <span class="tag ship">ships</span>' : '') +
+      ' <span class="save">Save ' + money(s.each) + ' (' + s.pct + '%)</span></div>' +
+      '<div class="sub">' + esc(stockWords(p)) + (x.kind === 'worth' && p.reorder.status === 'warning' ? ' <span class="tag ship">Warning</span>' : '') + '</div>' +
+      '<div class="sub">' + esc(pack(l)) + ' at ' + money(l.pack_price) + esc(weeksWords(p, l)) + '</div>';
+    if (l.deal_text) h += '<div class="sub">' + dealBits(l) + '</div>';
+    h += lastBought(p);
+    if (d) h += '<button type="button" class="osbuy" data-upc="' + esc(p.upc) + '" data-dkey="' + esc(d.key) + '">Record this buy</button>';
+    return h + '</section>';
+  }
+  function onSale() {
+    var run = (state.items || []).filter(function (i) { return i.kind === 'run'; })[0];
+    var pct = worthPct();
+    var h = '<section class="onsale" aria-label="On Sale Now"><h2>On Sale Now</h2>';
+    if (pct === null) return h + '<div class="osnone"><b>On Sale Now could not load.</b> Reload the page to try again.</div></section>';
+    var D = onSaleData();
+    h += '<div class="sub">Where a store beats your usual one, for what is out, running low, or worth stocking up on. Save is per item, against your usual store. Prices from the check of ' + esc(central(run.posted_at, true)) + '.</div>';
+    if (!D.lines.length) h += '<div class="osnone"><b>Nothing is on sale that beats your usual store.</b></div>';
+    else KIND_ORDER.forEach(function (k) {
+      var mine = D.lines.filter(function (x) { return x.kind === k; });
+      var extra = k === 'worth' ? '<div class="sub osline">Not low on stock. ' + pct + '% or more off.</div>' : '';
+      if (mine.length) h += group('os|' + k, KIND_TITLE[k], mine.length, mine.map(onSaleLine).join(''), extra);
+    });
+    var bits = [];
+    if (D.noBetter) bits.push(plural(D.noBetter, 'product is', 'products are') + ' out or running low with no store beating your usual one');
+    if (D.noPrice) bits.push(plural(D.noPrice, 'product is', 'products are') + ' out or running low with no checked price this run');
+    if (D.noSignal) bits.push(plural(D.noSignal, 'product has', 'products have') + ' no reorder information this time');
+    if (bits.length) h += '<div class="osnote sub">' + bits.join('; ') + '. <a href="../reorder-status/">See Reorder Status</a>.</div>';
+    return h + '</section>';
+  }
+  // Record this buy opens Record a deal buy with the line's store, deal and product picked (Randy, 2026-12-03).
+  root.addEventListener('click', function (e) {
+    var t = e.target.closest ? e.target.closest('.osbuy') : null;
+    if (!t || state.busy) return;
+    var d = dealByKey(t.getAttribute('data-dkey'));
+    var p = (state.items || []).filter(function (i) { return i.kind === 'product' && i.upc === t.getAttribute('data-upc'); })[0];
+    if (!d || !p) return;
+    state.deal = { store: d.store, dkey: d.key, lines: [{ upc: p.upc, name: p.name, packs: 1 }], q: '', key: newKey() };
+    loadCatalog(); render();
+    var b = root.querySelector('.bweek'); if (b && b.scrollIntoView) b.scrollIntoView({ block: 'start' });
+    focusD('.dfind');
+  });
+
   // One product under its lowest store: the price, what it saves, the pack and deal, and the way to get it without shipping
   // when the lowest needs it (E-66, E-67).
   function card(p, store) {
@@ -528,8 +627,8 @@
       ((run.stores_not_checked || []).length ? ' · Not checked: ' + esc(run.stores_not_checked.join(', ')) : '') +
       ((run.stores_by_hand || []).length ? ' · Checked by hand: ' + esc(run.stores_by_hand.join(', ')) : '') + '</div>' +
       (run.lines_rechecked > 0 && run.rechecked_at ? '<div class="stores">' + run.lines_rechecked + (run.lines_rechecked === 1 ? ' line' : ' lines') + ' rechecked ' + esc(central(run.rechecked_at, true)) + '</div>' : '') +
-      '<div class="legend">Each product is under the store with its lowest price (under each store when tied). &ldquo;Save&rdquo; is per bottle, can or bar, against your usual store.</div></div>';
-    h += boughtWeek();
+      '</div>';
+    h += boughtWeek() + onSale();
     var un = items.filter(function (i) { return i.kind === 'unchecked'; });
     if (un.length) {
       // A store-level failure (bot check, wrong store) is one line per store with its pages beneath (E-04).
@@ -563,6 +662,7 @@
     var match = function (p) { return !f || String(p.name).toLowerCase().indexOf(f) >= 0; };
     var shownPriced = priced.filter(match), shownNo = noPrice.filter(match);
     var total = priced.length + noPrice.length, shown = shownPriced.length + shownNo.length;
+    h += lowerHeader();
     h += '<div class="findrow"><input id="find" type="search" autocomplete="off" placeholder="Find a product" aria-label="Find a product" value="' + esc(state.find) + '"></div>';
     h += '<div class="count">' + (f ? shown + ' of ' + plural(total, 'product', 'products') : plural(total, 'product', 'products')) + ', by store, category, then name</div>';
     if (f && !shown) {
