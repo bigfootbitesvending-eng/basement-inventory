@@ -528,6 +528,7 @@
     var h = '<section class="card osl" data-upc="' + esc(p.upc) + '"><div class="pname">' + esc(p.name) + '</div>' +
       '<div class="best"><b>' + esc(l.store) + '</b> <span class="price">' + money(l.unit_price) + ' each</span>' +
       (ways(l.availability) === 'ships only' ? ' <span class="tag ship">ships</span>' : '') +
+      ' ' + openLink(l, 'Open at ' + l.store + ' &rarr;') +
       ' <span class="save">Save ' + money(s.each) + ' (' + s.pct + '%)</span></div>' +
       '<div class="sub">' + esc(stockWords(p)) + (x.kind === 'worth' && p.reorder.status === 'warning' ? ' <span class="tag ship">Warning</span>' : '') + '</div>' +
       '<div class="sub">' + esc(pack(l)) + ' at ' + money(l.pack_price) + esc(weeksWords(p, l)) + '</div>';
