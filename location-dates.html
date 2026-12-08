@@ -3,11 +3,11 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-  <title>Location Dates v1.4.0</title>
+  <title>Location Dates v1.4.1</title>
   <!-- BUG-059: the pinned file's hash, so a changed file from the CDN is refused -->
   <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js" integrity="sha384-c9d8RFSL+u3exBOJ4Yp3HUJXS4znl9f+z66d1y54ig+ea249SpqR+w1wyvXz/lk+" crossorigin="anonymous"></script>
   <!-- The date form, photo dates and dates on file, shared with Basement Inventory (PRD-006 item 4) -->
-  <script src="dates.js?v=3.8.2"></script>
+  <script src="dates.js?v=3.8.3"></script>
   <style>
     /* Location Dates (PRD-006 item 4, step 1): dating stock on a location's shelf, on its own page (Randy, 2026-11-21:
        "Why am I seeing the basement inventory screen?"). The date styles match Basement Inventory's. */
@@ -159,7 +159,7 @@
 <body>
   <div class="container">
     <a class="breadcrumb" href="/">← Operator Tools</a>
-    <h1>📍 Location Dates v1.4.0</h1>
+    <h1>📍 Location Dates v1.4.1</h1>
 
     <div id="message" class="message hidden"></div>
     <div id="banner" class="message hidden" role="status"></div>
@@ -576,8 +576,8 @@
     function startScanner() {
       initAudio();
       if (isScanning) { stopScanner(); return; }
-      html5QrCode = new Html5Qrcode('reader');
-      html5QrCode.start({ facingMode: 'environment' }, { fps: 10, qrbox: { width: 250, height: 150 } }, onScanSuccess, function() {})
+      html5QrCode = newProductScanner();
+      html5QrCode.start({ facingMode: 'environment' }, PRODUCT_SCAN_CONFIG, onScanSuccess, function() {})
         .then(function() { isScanning = true; document.getElementById('startScanBtn').textContent = '⏹ Stop Scanner'; })
         .catch(function(err) { showMessage('Camera error: ' + err, 'error'); });
     }

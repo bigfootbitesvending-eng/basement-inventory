@@ -901,3 +901,22 @@
     window.addEventListener('beforeunload', function(e) {
       if (walkUnconfirmed()) { e.preventDefault(); e.returnValue = ''; }
     });
+
+    // ---- Camera scanner settings, shared by both pages' Start Scanner.
+    // The library decodes a picture the size of the scan box on screen, so a bigger box
+    // gives it more to read. Product barcodes are UPC or EAN only.
+    function newProductScanner() {
+      var formats = Html5QrcodeSupportedFormats;
+      return new Html5Qrcode('reader', { formatsToSupport: [formats.UPC_A, formats.UPC_E, formats.EAN_13, formats.EAN_8], verbose: false });
+    }
+    function productScanBox(viewWidth, viewHeight) {
+      var width = Math.max(50, Math.floor(viewWidth * 0.9)); // the library refuses a side under 50
+      var height = Math.max(50, Math.min(Math.floor(viewHeight * 0.6), Math.floor(width * 0.55)));
+      return { width: width, height: height };
+    }
+    // 4:3, the shape the camera view had before, so the page does not grow taller.
+    var PRODUCT_SCAN_CONFIG = {
+      fps: 10,
+      qrbox: productScanBox,
+      videoConstraints: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1440 } }
+    };
