@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="robots" content="noindex">
+  <title>Scan Test v1</title>
+  <!-- A throwaway comparison page: nothing here is saved or sent anywhere. The pinned file's hash refuses a changed file
+       from the CDN (BUG-059's rule); the .wasm it needs is checked the same way in loadZxing(). -->
+  <script src="https://cdn.jsdelivr.net/npm/zxing-wasm@3.1.8/dist/iife/reader/index.js" integrity="sha384-5RIOo+KHGCciHLyK41mpTcVp0C18hMI2pg8subfa+P/npp/ZgenAbs7XO2F3ssSW" crossorigin="anonymous"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: system-ui, sans-serif; padding: 12px; max-width: 480px; margin: 0 auto; }
+    h1 { font-size: 18px; margin-bottom: 8px; }
+    .view { position: relative; background: #000; min-height: 120px; }
+    video { display: block; width: 100%; }
+    .guide { position: absolute; left: 5%; right: 5%; top: 25%; bottom: 25%; border: 2px solid #fff; pointer-events: none; }
+    .row { display: flex; gap: 8px; margin-top: 8px; }
+    button { flex: 1; font-size: 16px; padding: 14px 6px; border-radius: 8px; border: 1px solid #888; background: #f2f2f2; }
+    button:disabled { opacity: .4; }
+    #status { font-size: 16px; margin-top: 10px; min-height: 48px; overflow-wrap: anywhere; }
+    #info { font-size: 12px; color: #555; margin-top: 6px; }
+    ol { margin: 10px 0 0 24px; font-size: 14px; }
+  </style>
+</head>
+<body>
+  <h1>Scan Test v1</h1>
+  <div class="view"><video id="video" playsinline muted></video><div class="guide"></div></div>
+  <div class="row">
+    <button id="zxingBtn">Read with ZXing</button>
+    <button id="phoneBtn">Read with phone</button>
+  </div>
+  <div class="row">
+    <button id="giveUpBtn" disabled>Gave up</button>
+    <button id="torchBtn" disabled>Light</button>
+  </div>
+  <div id="status" role="status">Tap a reader, then point at a barcode.</div>
+  <div id="info"></div>
+  <ol id="log"></ol>
+
+  <script>
+    const WASM_URL = 'https://cdn.jsdelivr.net/npm/zxing-wasm@3.1.8/dist/reader/zxing_reader.wasm';
+    const WASM_HASH = 'sha384-nVR4iHYN+CmOR22eXRL69Fh909X4GkUkpjYFX+dlINZpjUaWP+KFBsrBIVf0IslM';
+    // One good line is enough to count as a read, which is what a folded bag needs. A single line can also misread,
+    // so the same number has to come up twice before it is shown.
+    const ZXING_OPTIONS = { formats: ['UPCA', 'UPCE', 'EAN13', 'EAN8'], tryHarder: true, minLineCount: 1, maxNumberOfSymbols: 1 };
+    const PHONE_FORMATS = ['upc_a', 'upc_e', 'ean_13', 'ean_8'];
+    const MATCHES_NEEDED = 2;
+
+    const video = document.getElementById('video');
+    const canvas = document.createElement('canvas');
+    let stream = null;
+    let cameraReady = null;
+    let zxingReady = null;
+    let attempt = null;
+    let torchOn = false;
+
+    const say = (text) => { document.getElementById('status').textContent = text; };
+
+    function loadZxing() {
+      if (!zxingReady) {
+        zxingReady = (async () => {
+          const response = await fetch(WASM_URL, { integrity: WASM_HASH });
+          if (!response.ok) throw new Error('reader file answered ' + response.status);
+          const wasmBinary = await response.arrayBuffer();
+          await ZXingWASM.prepareZXingModule({ overrides: { wasmBinary }, fireImmediately: true });
+        })();
+        zxingReady.catch(() => { zxingReady = null; });
+      }
+      return zxingReady;
+    }
+
+    async function phoneDetector() {
+      if (!('BarcodeDetector' in window)) throw new Error('this browser has no built-in barcode reader');
+      const supported = await window.BarcodeDetector.getSupportedFormats();
+      const formats = PHONE_FORMATS.filter((f) => supported.includes(f));
+      if (!formats.length) throw new Error('the built-in reader knows no UPC or EAN format');
+      return new window.BarcodeDetector({ formats });
+    }
+
+    // Two quick taps share one camera start, so no second stream is left running.
+    function startCamera() {
+      if (!cameraReady) {
+        cameraReady = openCamera();
+        cameraReady.catch(() => { cameraReady = null; });
+      }
+      return cameraReady;
+    }
+
+    async function openCamera() {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1440 } } });
+      video.srcObject = stream;
+      await video.play();
+      const track = stream.getVideoTracks()[0];
+      const can = track.getCapabilities ? track.getCapabilities() : {};
+      document.getElementById('torchBtn').disabled = !can.torch;
+      document.getElementById('info').textContent = 'Camera ' + video.videoWidth + ' x ' + video.videoHeight +
+        '. Built-in reader: ' + ('BarcodeDetector' in window ? 'yes' : 'no') + '.';
+    }
+
+    // The guide box's part of the frame, at the camera's own resolution.
+    function grabFrame() {
+      const width = Math.round(video.videoWidth * 0.9);
+      const height = Math.round(video.videoHeight * 0.5);
+      canvas.width = width;
+      canvas.height = height;
+      const context = canvas.getContext('2d', { willReadFrequently: true });
+      context.drawImage(video, Math.round(video.videoWidth * 0.05), Math.round(video.videoHeight * 0.25), width, height, 0, 0, width, height);
+      return context;
+    }
+
+    async function readOnce(detector) {
+      const context = grabFrame();
+      if (detector) {
+        const found = await detector.detect(canvas);
+        return found.length ? found[0].rawValue : null;
+      }
+      const results = await ZXingWASM.readBarcodes(context.getImageData(0, 0, canvas.width, canvas.height), ZXING_OPTIONS);
+      const good = results.find((r) => r.isValid && r.text);
+      return good ? good.text : null;
+    }
+
+    function finish(outcome) {
+      const seconds = ((performance.now() - attempt.startedAt) / 1000).toFixed(1);
+      const line = attempt.name + ': ' + outcome + ' (' + seconds + ' s)';
+      attempt = null;
+      document.getElementById('giveUpBtn').disabled = true;
+      say(line);
+      const item = document.createElement('li');
+      item.textContent = line;
+      document.getElementById('log').appendChild(item);
+    }
+
+    async function run(name, usePhone) {
+      const mine = { name, startedAt: 0 };
+      attempt = mine;
+      document.getElementById('giveUpBtn').disabled = true;
+      say('Getting ready...');
+      try {
+        const detector = usePhone ? await phoneDetector() : null;
+        if (!usePhone) await loadZxing();
+        await startCamera();
+        if (attempt !== mine) return;
+        mine.startedAt = performance.now();
+        document.getElementById('giveUpBtn').disabled = false;
+        say(name + ' is looking...');
+        const seen = new Map();
+        while (attempt === mine) {
+          const code = video.videoWidth ? await readOnce(detector) : null;
+          if (attempt !== mine) return;
+          if (code) {
+            seen.set(code, (seen.get(code) || 0) + 1);
+            if (seen.get(code) >= MATCHES_NEEDED) {
+              if (navigator.vibrate) navigator.vibrate(80);
+              finish(code);
+              return;
+            }
+          }
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+      } catch (error) {
+        if (attempt !== mine) return;
+        attempt = null;
+        document.getElementById('giveUpBtn').disabled = true;
+        say(name + ' could not run: ' + error.message);
+      }
+    }
+
+    document.getElementById('zxingBtn').addEventListener('click', () => run('ZXing', false));
+    document.getElementById('phoneBtn').addEventListener('click', () => run('Phone', true));
+    document.getElementById('giveUpBtn').addEventListener('click', () => { if (attempt) finish('gave up'); });
+    document.getElementById('torchBtn').addEventListener('click', async () => {
+      try {
+        await stream.getVideoTracks()[0].applyConstraints({ advanced: [{ torch: !torchOn }] });
+        torchOn = !torchOn;
+      } catch (error) {
+        say('The light did not switch: ' + error.message);
+      }
+    });
+    window.addEventListener('pagehide', () => {
+      attempt = null;
+      if (stream) stream.getTracks().forEach((track) => track.stop());
+      stream = null;
+      cameraReady = null;
+      torchOn = false;
+    });
+  </script>
+</body>
+</html>
