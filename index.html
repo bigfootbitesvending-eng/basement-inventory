@@ -3,13 +3,15 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-  <title>Basement Inventory v3.8.3</title>
+  <title>Basement Inventory v3.8.4</title>
   <!-- Location dating moved to Location Dates (PRD-006). Restock emails already sent link here as ?place=<machine>, so the
        forward stays for good. It runs before anything else loads, and replaces this page so Back does not come here. -->
   <script>
+    // Location Dates moved behind the sign-in on the new server (2026-12-14): the forward and the location links go there.
+    var LOCATION_DATES = 'https://bigfoot-ops.bigfootbitesvending.workers.dev/location-dates';
     (function() {
       var place = (new URLSearchParams(window.location.search).get('place') || '').trim();
-      if (place) window.location.replace('location-dates.html?place=' + encodeURIComponent(place));
+      if (place) window.location.replace(LOCATION_DATES + '?place=' + encodeURIComponent(place));
     })();
   </script>
   <!-- BUG-059: the pinned file's hash, so a changed file from the CDN is refused (same hash on unpkg and jsDelivr, 2026-11-21) -->
@@ -372,7 +374,7 @@
 <body>
   <div class="container">
     <a class="breadcrumb" href="/">← Operator Tools</a>
-    <h1>📦 Basement Inventory v3.8.3</h1>
+    <h1>📦 Basement Inventory v3.8.4</h1>
 
     <!-- Session-level messages (start/end session, camera errors) -->
     <div id="message" class="message hidden"></div>
@@ -1493,7 +1495,7 @@
       names.sort(function(a, b) { return a.name.localeCompare(b.name); });
       document.getElementById('placeDatesBody').innerHTML = names.map(function(g) {
         return '<div class="place-dates-group">' +
-          (g.active ? '<a class="place-dates-name" href="' + 'location-dates.html?place=' + encodeURIComponent(g.machine) + '">' + escapeHtml(g.name) + '</a>'
+          (g.active ? '<a class="place-dates-name" href="' + LOCATION_DATES + '?place=' + encodeURIComponent(g.machine) + '">' + escapeHtml(g.name) + '</a>'
                     : '<span class="place-dates-name">' + escapeHtml(g.name) + '</span>') +
           g.dates.map(function(d) { return '<div class="place-dates-date">' + escapeHtml(showDate(d.expiry_date) + past(d)) + '</div>'; }).join('') + '</div>';
       }).join('');
